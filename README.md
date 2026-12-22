@@ -55,16 +55,16 @@ To change the tables, open **Admin**, unlock, tap **Menu and tables**, and use *
 
 The menu you save is kept on the server and wins over the built-in starting menu. To go back to the built-in The Chatpata Affair menu: open **Admin**, unlock with your PIN, tap **Menu and tables**, scroll to **Starting menu**, tap **Reset**, then confirm. Past orders and sales are not touched.
 
-Waiters use the **Order** tab. Everyone sees the same menu and orders on every phone, and the lists refresh about every 6 seconds.
+Waiters use the **Order** tab. Everyone sees the same menu and orders on every phone, and the lists refresh about every 6 seconds (every 2.5 seconds on the Order tab).
 
 ## What is where
 
 | Tab | What it does |
 | --- | --- |
-| Order | Pick a table first (6 to start with). Inside it, categories run down the left and you can search for any item. Each table's order is saved, so you can go back to the table list, open another table, and return later. When the table is done, tap View order, tick the box beside every item to confirm it, choose how it was paid and check out. Pick **Cash**, **UPI**, or **Cash + UPI** and type either amount; the other fills in the rest, and checkout opens when the two add up to the bill. Checkout stays locked until every item is ticked. Ticks are remembered for each table, even if you go back to the table list or reload, and changing an item's quantity un-ticks it |
-| Orders | Every order with table, waiter, items and payment type |
+| Order | Pick a table first (6 to start with). Inside it, categories run down the left and you can search for any item. Each table's order is saved, so you can go back to the table list, open another table, and return later. When the table is done, tap View order, tick the box beside every item to confirm it, choose how it was paid and check out. Pick **Cash**, **UPI**, or **Cash + UPI** and type either amount; the other fills in the rest, and checkout opens when the two add up to the bill. Checkout stays locked until every item is ticked. Ticks are saved on the server with the table, so a tick on one phone shows on every phone within about 3 seconds, and checkout unlocks everywhere once all items are ticked. Changing an item's quantity un-ticks it |
+| Orders | Every order with table, waiter, items and payment type. Totals are not shown here; admins see them in Admin → Sales |
 | Items | Items ordered, grouped under each category name |
-| Admin | Admin only, behind the PIN. Five options: **Menu and tables** (add, rename, remove tables; add, change, delete categories, items and prices), **Manage orders** (delete an order made by mistake, or change it between Cash and UPI) **Download reports** (sales day by day with Cash and UPI received, and items sold under each category, for any From and To dates, as .csv files for Excel or Google Sheets) and **Change PIN** |
+| Admin | Admin only, behind the PIN. Six options: **Menu and tables** (add, rename, remove tables; add, change, delete categories, items and prices), **Manage orders** (delete an order made by mistake, or change it between Cash and UPI), **Sales**, **Sales graph** (Cash and UPI bars for each day, or each hour when one day is picked; tap a bar for details), **Download reports** (sales day by day with Cash and UPI received, and items sold under each category, for any From and To dates, as .csv files for Excel or Google Sheets) and **Change PIN** |
 
 Orders, Sales (in Admin) and Items share one date range. Use the quick buttons (Today, Yesterday, Last 7 days, This month, Last 30 days) or pick From and To dates. Pick the same date in both boxes for a single day. A range can cover up to 93 days.
 
