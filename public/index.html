@@ -157,6 +157,19 @@ input, select { width: 100%; min-height: 46px; border-radius: 12px; border: 1px 
 .hero { padding: 18px 16px; }
 .hero small { color: var(--muted); font-weight: 600; font-size: 13px; text-transform: uppercase; letter-spacing: .06em; }
 .hero strong { display: block; font-family: var(--font-display); font-size: 44px; line-height: 1.1; letter-spacing: -.02em; margin-top: 4px; font-variant-numeric: tabular-nums; }
+.chart { display: block; width: 100%; height: auto; }
+.chart text { font: 11px -apple-system, BlinkMacSystemFont, sans-serif; fill: var(--muted); }
+.chart .grid { stroke: var(--line); stroke-width: 1; }
+.chart .bc { fill: var(--cash); }
+.chart .bu { fill: var(--upi); }
+.chart .sel { fill: var(--accent-soft); }
+.chart .hit { fill: transparent; cursor: pointer; }
+.chart .hit:focus-visible { stroke: var(--accent); stroke-width: 2; outline: none; }
+.glegend { display: flex; flex-wrap: wrap; gap: 6px 16px; margin-top: 8px; color: var(--muted); font-size: 13px; }
+.glegend i { display: inline-block; width: 10px; height: 10px; border-radius: 3px; margin-right: 6px; }
+.greadout { margin-top: 12px; min-height: 44px; }
+.greadout b { display: block; font-size: 15px; }
+.greadout span { color: var(--muted); font-size: 14px; font-variant-numeric: tabular-nums; }
 .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
 .grid2 .card strong { display: block; font-size: 22px; font-family: var(--font-display); font-variant-numeric: tabular-nums; margin-top: 2px; }
 .grid2 .card small { color: var(--muted); font-size: 13px; font-weight: 600; }
@@ -303,10 +316,7 @@ label { display: grid; gap: 6px; font-weight: 600; font-size: 14px; }
   var WKEY = 'tableside.waiter';
   function getWaiter() { try { return localStorage.getItem(WKEY) || ''; } catch (e) { return ''; } }
   function setWaiter(v) { try { localStorage.setItem(WKEY, v); } catch (e) {} }
-  /* Ticks on the check-out screen are kept per table as {itemId: quantity ticked}. A tick only counts while the quantity is unchanged. */
-  var TKEY = 'tableside.ticks';
-  function loadTicks() { try { var t = JSON.parse(localStorage.getItem(TKEY) || '{}'); return t && typeof t === 'object' ? t : {}; } catch (e) { return {}; } }
-  function saveTicks() { try { localStorage.setItem(TKEY, JSON.stringify(ui.ticks)); } catch (e) {} }
+  /* Ticks on the check-out screen are kept per table as {itemId: quantity ticked} and are saved with the table's open order, so every phone sees them. A tick only counts while the quantity is unchanged. */
   function isTicked(id) { var m = ui.ticks[ui.tableId]; return !!m && ui.cart[id] > 0 && m[id] === ui.cart[id]; }
   var ADMIN_MS = 10 * 60 * 1000;
 
@@ -328,7 +338,7 @@ label { display: grid; gap: 6px; font-weight: 600; font-size: 14px; }
   /* ---------- state ---------- */
   var state = { cats: [], items: [], orders: [], tables: [], open: {}, pinDefault: true };
   var ui = {
-    tab: 'order', cat: null, cart: {}, tableId: null, ticks: loadTicks(), adminSince: 0, adminView: 'home', admin: false, canWrite: null, sheet: null, anim: false,
+    tab: 'order', cat: null, cart: {}, tableId: null, ticks: {}, graphSel: null, adminSince: 0, adminView: 'home', admin: false, canWrite: null, sheet: null, anim: false,
     range: { from: todayKey(), to: todayKey() }, draft: { waiter: getWaiter(), pay: null, cash: '', upi: '', last: null },
     got: { cats: false, items: false, orders: false, tables: false },
     fresh: { cats: false, items: false, orders: false },
@@ -356,6 +366,8 @@ label { display: grid; gap: 6px; font-weight: 600; font-size: 14px; }
   function defaultTables() { return [1, 2, 3, 4, 5, 6].map(function (n) { return { id: 't' + n, name: 'Table ' + n, pos: n }; }); }
   function tableById(id) { return state.tables.filter(function (t) { return t.id === id; })[0]; }
   function cloneCart(c) { var o = {}; Object.keys(c || {}).forEach(function (k) { if (c[k] > 0) o[k] = c[k]; }); return o; }
+  function cloneTicks(t) { var o = {}; Object.keys(t || {}).forEach(function (k) { if (t[k] > 0) o[k] = t[k]; }); return o; }
+  function savedTicks(id) { return dirty[id] ? dirty[id].ticks : ((state.open[id] || {}).ticks || {}); }
   function savedCart(id) { return dirty[id] ? dirty[id].cart : ((state.open[id] || {}).cart || {}); }
   function tabSummary(id) {
     var c = id === ui.tableId ? ui.cart : savedCart(id), count = 0, total = 0;
@@ -365,17 +377,17 @@ label { display: grid; gap: 6px; font-weight: 600; font-size: 14px; }
   function queueSave(tid) {
     if (!tid || !backend || ui.canWrite === false) return;
     var d = dirty[tid] || (dirty[tid] = {});
-    d.cart = cloneCart(ui.cart); d.waiter = ui.draft.waiter.trim();
+    d.cart = cloneCart(ui.cart); d.ticks = cloneTicks(ui.ticks[tid]); d.waiter = ui.draft.waiter.trim();
     clearTimeout(d.timer); d.timer = setTimeout(function () { flushSave(tid); }, 400);
   }
   function flushSave(tid) {
     var d = dirty[tid];
     if (!d || !backend) return Promise.resolve();
     clearTimeout(d.timer);
-    var sent = d.cart;
+    var sent = d.cart, sentT = d.ticks;
     var w = d.waiter;
-    d.p = Promise.resolve(backend.saveOpen(tid, sent, w)).then(function () {
-      if (Object.keys(sent).length) state.open[tid] = { cart: sent, waiter: w, updated: Date.now() }; else delete state.open[tid];
+    d.p = Promise.resolve(backend.saveOpen(tid, sent, w, sentT)).then(function () {
+      if (Object.keys(sent).length) state.open[tid] = { cart: sent, ticks: sentT, waiter: w, updated: Date.now() }; else delete state.open[tid];
       if (dirty[tid] === d && d.cart === sent) delete dirty[tid];
     }, function (e) {
       if (dirty[tid] === d) d.timer = setTimeout(function () { flushSave(tid); }, 5000);
@@ -386,7 +398,7 @@ label { display: grid; gap: 6px; font-weight: 600; font-size: 14px; }
   function openTable(id) {
     if (ui.tableId && dirty[ui.tableId]) flushSave(ui.tableId);
     var src = id ? savedCart(id) : {};
-    ui.tableId = id; ui.cart = cloneCart(src); ui.q = ''; ui.draft.pay = null; ui.draft.cash = ''; ui.draft.upi = ''; ui.draft.last = null; ui.sheet = null;
+    ui.tableId = id; ui.cart = cloneCart(src); if (id) ui.ticks[id] = cloneTicks(savedTicks(id)); ui.q = ''; ui.draft.pay = null; ui.draft.cash = ''; ui.draft.upi = ''; ui.draft.last = null; ui.sheet = null;
     var w = id ? (state.open[id] || {}).waiter : '';
     if (w && !ui.draft.waiter) ui.draft.waiter = w;
     window.scrollTo(0, 0); render();
@@ -587,10 +599,10 @@ label { display: grid; gap: 6px; font-weight: 600; font-size: 14px; }
       },
       updateOrderPay: function (o, f) { return DB.collection('orders').doc(o.id).update({ pay: f.pay, cash: f.cash, upi: f.upi }); },
       deleteOrder: function (o) { return DB.collection('orders').doc(o.id).delete(); },
-      saveOpen: function (tid, cart, waiter) {
+      saveOpen: function (tid, cart, waiter, ticks) {
         var d = DB.collection('open').doc(tid);
         if (!Object.keys(cart).length) return d.delete();
-        return d.set({ cart: cart, waiter: waiter || '', updated: Date.now() });
+        return d.set({ cart: cart, ticks: ticks || {}, waiter: waiter || '', updated: Date.now() });
       },
       putTables: async function (list) {
         var keep = {};
@@ -676,6 +688,8 @@ label { display: grid; gap: 6px; font-weight: 600; font-size: 14px; }
         range = r; pullAll();
         timer = setInterval(function () { if (!document.hidden) pullAll(); }, 6000);
         document.addEventListener('visibilitychange', function () { if (!document.hidden) pullAll(); });
+        // While someone is on the Order tab, check the tables' open orders (and ticks) more often so phones stay in step.
+        setInterval(function () { if (!document.hidden && ui.tab === 'order') pullOpen().catch(function () {}); }, 2500);
       },
       setRange: function (from, to) { range = { from: from, to: to }; lastOrders = ''; pullOrders().then(function () { cb.net(true); }, function () { cb.net(false); }); },
       addOrder: async function (o) {
@@ -691,8 +705,8 @@ label { display: grid; gap: 6px; font-weight: 600; font-size: 14px; }
         await api('/orders/' + o.day + '/' + encodeURIComponent(o.id), { method: 'DELETE' });
         lastOrders = ''; await pullOrders();
       },
-      saveOpen: async function (tid, cart, waiter) {
-        await api('/open/' + encodeURIComponent(tid), { method: 'PUT', body: JSON.stringify({ cart: cart, waiter: waiter || '' }) });
+      saveOpen: async function (tid, cart, waiter, ticks) {
+        await api('/open/' + encodeURIComponent(tid), { method: 'PUT', body: JSON.stringify({ cart: cart, ticks: ticks || {}, waiter: waiter || '' }) });
         saveDone = Date.now(); lastOpen = '';
       },
       putTables: async function (list) {
@@ -741,7 +755,7 @@ label { display: grid; gap: 6px; font-weight: 600; font-size: 14px; }
     tables: function (rows, fresh) { state.tables = rows.slice().sort(byPos); ui.got.tables = true; renderData(); },
     open: function (map) {
       state.open = map || {};
-      if (ui.tableId && !dirty[ui.tableId] && !ui.placing) ui.cart = cloneCart((state.open[ui.tableId] || {}).cart);
+      if (ui.tableId && !dirty[ui.tableId] && !ui.placing) { var cur = state.open[ui.tableId] || {}; ui.cart = cloneCart(cur.cart); ui.ticks[ui.tableId] = cloneTicks(cur.ticks); }
       renderData();
     },
     pin: function (isDefault) { state.pinDefault = isDefault; ui.cfg = true; renderData(); },
@@ -874,10 +888,69 @@ label { display: grid; gap: 6px; font-weight: 600; font-size: 14px; }
     var cnt = {};
     asc.forEach(function (o) { cnt[o.day] = (cnt[o.day] || 0) + 1; o._n = cnt[o.day]; });
     var os = asc.slice().reverse();
-    var total = os.reduce(function (s, o) { return s + (o.total || 0); }, 0);
     if (!os.length) return head + '<p class="empty">No orders for ' + esc(rangeLabel()) + '. Orders placed on any phone appear here with who took them and how they were paid.</p>';
     var multi = !isSingle();
-    return head + '<p class="muted" style="margin-bottom:12px">' + os.length + ' order' + (os.length > 1 ? 's' : '') + ' · ' + inr(total) + '</p><div class="stack">' + os.map(function (o) { return orderCard(o, multi, false); }).join('') + '</div>';
+    return head + '<div class="stack">' + os.map(function (o) { return orderCard(o, multi, false); }).join('') + '</div>';
+  }
+  /* ---------- sales graph ---------- */
+  function shortDay(k) { return parseKey(k).toLocaleDateString('en-IN', { day: 'numeric', month: 'short' }); }
+  function hourName(h) { return (h % 12 === 0 ? 12 : h % 12) + (h < 12 ? 'am' : 'pm'); }
+  function compact(n) { return n >= 100000 ? (Math.round(n / 1000) + 'k') : n >= 1000 ? (Math.round(n / 100) / 10 + 'k') : String(Math.round(n)); }
+  function graphPoints() {
+    var pts = [], by = {}, k;
+    if (isSingle()) {
+      var hs = state.orders.map(function (o) { return new Date(o.ts).getHours(); });
+      var lo = Math.min.apply(null, hs), hi = Math.max.apply(null, hs);
+      if (hi - lo < 5) { lo = Math.max(0, lo - 1); hi = Math.min(23, lo + 5); }
+      for (var h = lo; h <= hi; h++) { by[h] = { key: 'h' + h, label: hourName(h), name: hourName(h) + ' to ' + hourName((h + 1) % 24), cash: 0, upi: 0, n: 0 }; pts.push(by[h]); }
+      state.orders.forEach(function (o) { var p = by[new Date(o.ts).getHours()], sp = splitOf(o); if (p) { p.cash += sp.cash; p.upi += sp.upi; p.n++; } });
+    } else {
+      for (k = ui.range.from; k <= ui.range.to; k = addDays(k, 1)) { by[k] = { key: k, label: shortDay(k), name: fmtDay(k), cash: 0, upi: 0, n: 0 }; pts.push(by[k]); }
+      state.orders.forEach(function (o) { var p = by[o.day], sp = splitOf(o); if (p) { p.cash += sp.cash; p.upi += sp.upi; p.n++; } });
+    }
+    return pts;
+  }
+  function niceStep(max) {
+    var raw = max / 4, mag = Math.pow(10, Math.floor(Math.log10(raw || 1))), f = raw / mag;
+    return (f <= 1 ? 1 : f <= 2 ? 2 : f <= 5 ? 5 : 10) * mag;
+  }
+  function barChart(pts) {
+    var W = 360, H = 230, L = 42, R = 8, T = 10, B = 28, pw = W - L - R, ph = H - T - B;
+    var max = Math.max.apply(null, pts.map(function (p) { return p.cash + p.upi; })) || 1;
+    var step = niceStep(max), top = step * Math.ceil(max / step);
+    function y(v) { return T + ph - v / top * ph; }
+    var out = '<svg class="chart" viewBox="0 0 ' + W + ' ' + H + '" role="group" aria-label="Sales ' + (isSingle() ? 'by hour' : 'by day') + ', ' + esc(rangeLabel()) + '">';
+    for (var v = 0; v <= top + 0.001; v += step) out += '<line class="grid" x1="' + L + '" x2="' + (W - R) + '" y1="' + y(v) + '" y2="' + y(v) + '"/><text x="' + (L - 6) + '" y="' + (y(v) + 4) + '" text-anchor="end">' + (v ? '₹' + compact(v) : '0') + '</text>';
+    var bw = pw / pts.length, inner = Math.min(30, bw * 0.72), every = Math.ceil(pts.length / 7);
+    pts.forEach(function (p, i) {
+      var x0 = L + i * bw, x = x0 + (bw - inner) / 2, hc = p.cash / top * ph, hu = p.upi / top * ph;
+      if (ui.graphSel === p.key) out += '<rect class="sel" x="' + x0 + '" y="' + T + '" width="' + bw + '" height="' + ph + '" rx="4"/>';
+      if (hc > 0) out += '<rect class="bc" x="' + x + '" y="' + (T + ph - hc) + '" width="' + inner + '" height="' + hc + '" rx="2"/>';
+      if (hu > 0) out += '<rect class="bu" x="' + x + '" y="' + (T + ph - hc - hu) + '" width="' + inner + '" height="' + hu + '" rx="2"/>';
+      if (i % every === 0) out += '<text x="' + (x0 + bw / 2) + '" y="' + (H - 9) + '" text-anchor="middle">' + esc(p.label) + '</text>';
+      out += '<rect class="hit" x="' + x0 + '" y="' + T + '" width="' + bw + '" height="' + ph + '" tabindex="0" role="button" data-act="gsel" data-id="' + p.key + '" aria-label="' + esc(p.name) + ': ' + inr(p.cash + p.upi) + ', ' + p.n + ' order' + (p.n === 1 ? '' : 's') + '"/>';
+    });
+    return out + '</svg>';
+  }
+  function viewGraph() {
+    var gate = reportGate('Sales graph');
+    if (gate) return gate;
+    var head = '<h2 class="page-title">Sales graph</h2>' + rangeBar();
+    if (!state.orders.length) return head + '<p class="empty">No sales recorded for ' + esc(rangeLabel()) + '.</p>';
+    var pts = graphPoints(), r = summarize(state.orders);
+    var best = pts.reduce(function (a, p) { return p.cash + p.upi > a.cash + a.upi ? p : a; }, pts[0]);
+    var sel = pts.filter(function (p) { return p.key === ui.graphSel; })[0];
+    var out = head + '<div class="card"><small class="muted">' + (isSingle() ? 'Sales by hour, ' : 'Sales by day, ') + esc(rangeLabel()) + '</small>' + barChart(pts) +
+      '<div class="glegend"><span><i style="background:var(--cash)"></i>Cash</span><span><i style="background:var(--upi)"></i>UPI</span></div>' +
+      '<div class="greadout" aria-live="polite">' + (sel
+        ? '<b>' + esc(sel.name) + ': ' + inr(sel.cash + sel.upi) + '</b><span>' + sel.n + ' order' + (sel.n === 1 ? '' : 's') + ' · Cash ' + inr(sel.cash) + ' · UPI ' + inr(sel.upi) + '</span>'
+        : '<span>Tap a bar to see its details.</span>') + '</div></div>';
+    var days = pts.length;
+    out += '<div class="grid2" style="margin-top:12px"><div class="card"><small>Total sales</small><strong>' + inr(r.total) + '</strong></div><div class="card"><small>Orders</small><strong>' + r.count + '</strong></div>' +
+      (isSingle()
+        ? '<div class="card"><small>Average bill</small><strong>' + inr(Math.round(r.total / r.count)) + '</strong></div><div class="card"><small>Busiest hour</small><strong>' + esc(best.label) + '</strong></div>'
+        : '<div class="card"><small>Average per day</small><strong>' + inr(Math.round(r.total / days)) + '</strong></div><div class="card"><small>Best day</small><strong>' + esc(best.label) + '</strong><span class="muted">' + inr(best.cash + best.upi) + '</span></div>') + '</div>';
+    return out;
   }
   function viewSales() {
     var gate = reportGate('Sales');
@@ -951,12 +1024,14 @@ label { display: grid; gap: 6px; font-weight: 600; font-size: 14px; }
     if (ui.adminView === 'menu') return viewMenu();
     if (ui.adminView === 'orders') return viewAdminOrders();
     if (ui.adminView === 'reports') return viewReports();
+    if (ui.adminView === 'graph') return backBtn() + viewGraph();
     if (ui.adminView === 'sales') return backBtn() + viewSales();
     function card(act, v, title, sub) { return '<button type="button" class="acard" data-act="' + act + '"' + (v ? ' data-v="' + v + '"' : '') + '><b>' + title + '</b><span>' + sub + '</span><i aria-hidden="true">›</i></button>'; }
     return '<h2 class="page-title">Admin</h2><p class="muted">Changes show on every phone straight away. Admin locks itself 10 minutes after you unlock it.</p><div class="acards">' +
       card('admin-go', 'menu', 'Menu and tables', 'Add, change or delete categories, items, prices and tables') +
       card('admin-go', 'orders', 'Manage orders', 'Delete an order made by mistake or change Cash / UPI') +
       card('admin-go', 'sales', 'Sales', 'Totals, Cash and UPI received, best sellers, day by day') +
+      card('admin-go', 'graph', 'Sales graph', 'See how sales are going, day by day or hour by hour') +
       card('admin-go', 'reports', 'Download reports', 'Sales and items sold for a date range, as files for Excel') +
       card('change-pin', '', 'Change PIN', PIN_LEN + ' digits, same on every phone') + '</div>';
   }
@@ -1238,7 +1313,7 @@ label { display: grid; gap: 6px; font-weight: 600; font-size: 14px; }
       setWaiter(o.waiter);
       if (dirty[tb.id]) { clearTimeout(dirty[tb.id].timer); delete dirty[tb.id]; }
       delete state.open[tb.id];
-      delete ui.ticks[tb.id]; saveTicks(); ui.cart = {}; ui.tableId = null; ui.draft.pay = null; ui.draft.cash = ''; ui.draft.upi = ''; ui.draft.last = null; ui.sheet = null; ui.placing = false;
+      delete ui.ticks[tb.id]; ui.cart = {}; ui.tableId = null; ui.draft.pay = null; ui.draft.cash = ''; ui.draft.upi = ''; ui.draft.last = null; ui.sheet = null; ui.placing = false;
       if (ui.range.to !== today) setRange(today, today); else render();
       toast('Order placed · ' + payText(o) + ' · ' + inr(o.total));
     } catch (e) {
@@ -1282,7 +1357,11 @@ label { display: grid; gap: 6px; font-weight: 600; font-size: 14px; }
     else if (a === 'dl-sales' && ui.admin) downloadCsv('sales_' + rangeTag() + '.csv', salesRows());
     else if (a === 'dl-items' && ui.admin) downloadCsv('items-sold_' + rangeTag() + '.csv', itemRows());
     else if (a === 'admin-home') { ui.adminView = 'home'; window.scrollTo(0, 0); render(); }
-    else if (a === 'admin-go' && ui.admin) { ui.adminView = el.dataset.v; window.scrollTo(0, 0); render(); }
+    else if (a === 'admin-go' && ui.admin) {
+      ui.adminView = el.dataset.v; ui.graphSel = null; window.scrollTo(0, 0);
+      if (el.dataset.v === 'graph' && isSingle()) setRange(addDays(todayKey(), -29), todayKey()); else render();
+    }
+    else if (a === 'gsel' && ui.admin) { ui.graphSel = ui.graphSel === el.dataset.id ? null : el.dataset.id; render(); }
     else if (a === 'setpay' && ui.admin) {
       var po = orderById(id), pv = el.dataset.v;
       if (po && pv === 'Split') {
@@ -1303,8 +1382,7 @@ label { display: grid; gap: 6px; font-weight: 600; font-size: 14px; }
     else if (a === 'tick') {
       var tm = ui.ticks[ui.tableId] || (ui.ticks[ui.tableId] = {});
       if (isTicked(id)) delete tm[id]; else if (ui.cart[id] > 0) tm[id] = ui.cart[id];
-      if (!Object.keys(tm).length) delete ui.ticks[ui.tableId];
-      saveTicks(); render();
+      queueSave(ui.tableId); render();
     }
     else if (a === 'pay') { if (el.dataset.v === 'Split' && ui.draft.pay !== 'Split') { ui.draft.cash = ''; ui.draft.upi = ''; ui.draft.last = null; } ui.draft.pay = el.dataset.v; render(); }
     else if (a === 'save-split' && ui.admin && ui.sheet && ui.sheet.type === 'paysplit') {
