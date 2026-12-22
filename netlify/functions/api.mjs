@@ -7,7 +7,7 @@
 //   GET  /api/tables                the list of tables (6 to start with)
 //   PUT  /api/tables                replace the list of tables (admin PIN required)
 //   GET  /api/open                  the saved, not yet paid order of every table
-//   PUT  /api/open/:tableId         save the order of one table (an empty order clears it)
+//   PUT  /api/open/:tableId         save the order of one table, with its ticked items (an empty order clears it)
 //   GET  /api/orders?from=&to=      orders for a date range (YYYY-MM-DD)
 //   PUT  /api/orders/:day/:id       change how an order was paid: Cash, UPI or a Cash + UPI split (admin PIN required)
 //   DELETE /api/orders/:day/:id     delete an order (admin PIN required)
@@ -130,7 +130,14 @@ function cleanCart(body) {
     const id = str(k, 40), q = Math.floor(num(src[k]));
     if (id && q >= 1 && q <= 999) cart[id] = q;
   }
-  return { cart, waiter: str(body && body.waiter, 40) };
+  // Ticks: which items the waiters have confirmed at check-out, as { itemId: quantity ticked }.
+  const tsrc = body && body.ticks && typeof body.ticks === 'object' && !Array.isArray(body.ticks) ? body.ticks : {};
+  const ticks = {};
+  for (const k of Object.keys(tsrc).slice(0, 300)) {
+    const id = str(k, 40), q = Math.floor(num(tsrc[k]));
+    if (id && cart[id] && q === cart[id]) ticks[id] = q;
+  }
+  return { cart, ticks, waiter: str(body && body.waiter, 40) };
 }
 
 const json = (body, status = 200) =>
