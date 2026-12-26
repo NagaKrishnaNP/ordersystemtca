@@ -44,7 +44,7 @@
 body { background: var(--bg); color: var(--ink); font: 15px/1.4 var(--font-body); -webkit-text-size-adjust: 100%; }
 body.lock { overflow: hidden; }
 body::before { content: ""; position: fixed; inset: 0 0 auto; height: env(safe-area-inset-top, 0px); z-index: 10; background: var(--bg); }
-button, input, select { font: inherit; color: inherit; }
+button, input, select, textarea { font: inherit; color: inherit; }
 button { cursor: pointer; -webkit-tap-highlight-color: transparent; touch-action: manipulation; }
 button:focus-visible, input:focus-visible, select:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 h1, h2, h3, p { margin: 0; }
@@ -141,7 +141,7 @@ nav.tabs button.on { color: var(--accent); }
 .dates { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
 .dates > * { min-width: 0; }
 .dates label { font-size: 13px; color: var(--muted); }
-input, select { width: 100%; min-height: 46px; border-radius: 12px; border: 1px solid var(--line); background: var(--surface); padding: 0 12px; font-size: 16px; }
+input, select, textarea { width: 100%; min-height: 46px; border-radius: 12px; border: 1px solid var(--line); background: var(--surface); padding: 0 12px; font-size: 16px; }
 .rangenote { color: var(--muted); font-size: 13px; }
 
 .order .top1 { display: flex; justify-content: space-between; gap: 12px; align-items: baseline; }
@@ -236,6 +236,25 @@ form { display: grid; gap: 14px; }
 label { display: grid; gap: 6px; font-weight: 600; font-size: 14px; }
 .two { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
 .two > * { min-width: 0; }
+textarea { min-height: 70px; padding: 10px 12px; resize: vertical; }
+.billp { box-sizing: content-box; margin: 0 auto 14px; max-width: calc(100% - 20px); overflow-x: auto; padding: 12px 10px; background: #fff; color: #111; border: 1px dashed var(--line); border-radius: 6px; font: 13px/1.35 ui-monospace, Menlo, Consolas, 'Courier New', monospace; white-space: pre; }
+.billp .bl { min-height: 1.35em; }
+.billp .c { text-align: center; }
+.billp .b { font-weight: 700; }
+.billp .d { font-size: 2em; line-height: 1.2; }
+.prline { font-size: 14px; color: var(--muted); margin: 0 0 12px; }
+.prline.ok { color: var(--cash); font-weight: 600; }
+.subrow { display: flex; justify-content: space-between; padding: 3px 0; color: var(--muted); font-size: 15px; font-variant-numeric: tabular-nums; }
+.billrow { margin-top: 10px; }
+.checks { display: grid; gap: 12px; }
+#printarea { display: none; }
+@media print {
+  body.printing #root, body.printing #sheetRoot, body.printing #toast { display: none !important; }
+  body.printing #printarea { display: block; }
+  body.printing { overflow: visible !important; position: static !important; background: #fff; }
+  body.printing .billp { border: 0; margin: 0; padding: 0; max-width: none; overflow: visible; font-size: 12px; }
+  @page { margin: 2mm; }
+}
 .check { display: flex; align-items: center; gap: 10px; font-weight: 500; font-size: 15px; }
 .check input { width: 22px; min-height: 22px; height: 22px; accent-color: var(--accent); }
 .btn { width: 100%; min-height: 52px; border-radius: 14px; border: 0; background: var(--accent); color: var(--accent-ink); font-weight: 700; font-size: 16px; }
@@ -285,6 +304,7 @@ label { display: grid; gap: 6px; font-weight: 600; font-size: 14px; }
 <div class="app" id="root"></div>
 <div id="sheetRoot"></div>
 <div id="toast" role="status" aria-live="polite"></div>
+<div id="printarea" aria-hidden="true"></div>
 
 <script>
 (function () {
@@ -336,8 +356,9 @@ label { display: grid; gap: 6px; font-weight: 600; font-size: 14px; }
   }
 
   /* ---------- state ---------- */
-  var state = { cats: [], items: [], orders: [], tables: [], open: {}, pinDefault: true };
+  var state = { cats: [], items: [], orders: [], tables: [], open: {}, pinDefault: true, bill: defaultBill() };
   var ui = {
+    pr: { dev: null, chr: null, name: '', busy: false, err: '' },
     tab: 'order', cat: null, cart: {}, tableId: null, ticks: {}, graphSel: null, adminSince: 0, adminView: 'home', admin: false, canWrite: null, sheet: null, anim: false,
     range: { from: todayKey(), to: todayKey() }, draft: { waiter: getWaiter(), pay: null, cash: '', upi: '', last: null },
     got: { cats: false, items: false, orders: false, tables: false },
@@ -359,7 +380,8 @@ label { display: grid; gap: 6px; font-weight: 600; font-size: 14px; }
   }
   function cartTotals() {
     var ls = cartLines();
-    return { lines: ls, count: ls.reduce(function (s, l) { return s + l.qty; }, 0), total: ls.reduce(function (s, l) { return s + l.qty * l.price; }, 0) };
+    var g = withGst(ls.reduce(function (s, l) { return s + l.qty * l.price; }, 0));
+    return { lines: ls, count: ls.reduce(function (s, l) { return s + l.qty; }, 0), sub: g.sub, gst: g.gst, total: g.total };
   }
   /* Tables: each table keeps its own unpaid order, saved to the shared backend so every phone sees it. */
   var dirty = {};
@@ -372,7 +394,7 @@ label { display: grid; gap: 6px; font-weight: 600; font-size: 14px; }
   function tabSummary(id) {
     var c = id === ui.tableId ? ui.cart : savedCart(id), count = 0, total = 0;
     state.items.forEach(function (i) { var q = c[i.id]; if (q > 0 && i.avail !== false) { count += q; total += q * i.price; } });
-    return { count: count, total: total };
+    return { count: count, total: withGst(total).total };
   }
   function queueSave(tid) {
     if (!tid || !backend || ui.canWrite === false) return;
@@ -489,11 +511,174 @@ label { display: grid; gap: 6px; font-weight: 600; font-size: 14px; }
     b.disabled = ps.dis; b.textContent = ps.label;
   }
 
+  /* ---------- bill, GST and printing ---------- */
+  function defaultBill() {
+    return {
+      name: 'The Chatpata Affair', addr: '', phone: '', gstin: '', footer: 'Thank you! Visit again',
+      gstOn: false, rate: 5, split: true, width: 32, after: 'ask',
+      show: { name: true, addr: true, phone: true, gstin: true, billno: true, date: true, table: true, waiter: false, rates: true, breakup: true, pay: true, footer: true }
+    };
+  }
+  function mergeBill(b) {
+    var d = defaultBill();
+    if (!b || typeof b !== 'object') return d;
+    Object.keys(d).forEach(function (k) { if (k !== 'show' && b[k] !== undefined && b[k] !== null) d[k] = b[k]; });
+    Object.keys(d.show).forEach(function (k) { if (b.show && b.show[k] !== undefined) d.show[k] = !!b.show[k]; });
+    d.rate = Number(d.rate) || 0; d.width = d.width === 48 ? 48 : 32;
+    return d;
+  }
+  function gstOn() { return !!(state.bill.gstOn && state.bill.rate > 0); }
+  /* GST is added on top of the menu prices. The server uses the same formula. */
+  function withGst(sub) {
+    sub = round2(sub);
+    var g = gstOn() ? Math.round(sub * state.bill.rate) / 100 : 0;
+    return { sub: sub, gst: g, total: round2(sub + g) };
+  }
+  function gstLines(g, rate) {
+    if (!(g > 0)) return [];
+    if (state.bill.split) { var c = round2(g / 2); return [['CGST ' + rate / 2 + '%', c], ['SGST ' + rate / 2 + '%', round2(g - c)]]; }
+    return [['GST ' + rate + '%', g]];
+  }
+  function sleep(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
+  function ascii(t) { return String(t == null ? '' : t).replace(/₹/g, 'Rs ').normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^\x20-\x7e]/g, '?'); }
+  function rep_(c, n) { return new Array(Math.max(0, n) + 1).join(c); }
+  function wrapText(t, w) {
+    var words = ascii(t).split(/\s+/).filter(Boolean), out = [], cur = '';
+    words.forEach(function (x) {
+      while (x.length > w) { if (cur) { out.push(cur); cur = ''; } out.push(x.slice(0, w)); x = x.slice(w); }
+      if (!cur) cur = x; else if ((cur + ' ' + x).length <= w) cur += ' ' + x; else { out.push(cur); cur = x; }
+    });
+    if (cur) out.push(cur);
+    return out;
+  }
+  function billDate(ts) { var d = new Date(ts); function z(n) { return (n < 10 ? '0' : '') + n; } return z(d.getDate()) + '/' + z(d.getMonth() + 1) + '/' + String(d.getFullYear()).slice(2) + ' ' + z(d.getHours()) + ':' + z(d.getMinutes()); }
+  function money(n) { return Number(n || 0).toFixed(2); }
+  function billNo(o) {
+    var n = 0;
+    state.orders.forEach(function (x) { if (x.day === o.day && (x.ts || 0) < (o.ts || 0)) n++; });
+    return n + 1;
+  }
+  /* One list of rows feeds the on-screen preview, the browser print and the Bluetooth printer. */
+  function billRows(o) {
+    var b = state.bill, S = b.show, W = b.width, rows = [];
+    function row(t, f) { rows.push({ t: t, c: !!(f && f.c), b: !!(f && f.b), s: (f && f.s) || 1 }); }
+    function lr(l, r) {
+      l = ascii(l); r = ascii(r);
+      var sp = W - l.length - r.length;
+      if (sp < 1) { l = l.slice(0, Math.max(1, W - r.length - 1)); sp = Math.max(1, W - l.length - r.length); }
+      return l + rep_(' ', sp) + r;
+    }
+    var line = rep_('-', W), gst = o.gst || 0, sub = typeof o.sub === 'number' ? o.sub : round2((o.total || 0) - gst), rate = o.rate || b.rate;
+    if (S.name && b.name) wrapText(b.name, W / 2).forEach(function (x) { row(x, { c: 1, b: 1, s: 2 }); });
+    if (S.addr && b.addr) String(b.addr).split(/\n/).forEach(function (l) { wrapText(l, W).forEach(function (x) { row(x, { c: 1 }); }); });
+    if (S.phone && b.phone) row('Ph: ' + ascii(b.phone), { c: 1 });
+    if (S.gstin && b.gstin) row('GSTIN: ' + b.gstin, { c: 1 });
+    if (gst > 0 && S.gstin && b.gstin) row('TAX INVOICE', { c: 1, b: 1 });
+    row(line);
+    var left = S.billno ? 'Bill #' + (o._n || billNo(o)) : '', right = S.date ? billDate(o.ts) : '';
+    if (left || right) row(lr(left, right));
+    var tl = S.table && o.table ? 'Table: ' + o.table : '', wr = S.waiter && o.waiter ? 'By: ' + o.waiter : '';
+    if (tl || wr) row(lr(tl, wr));
+    row(line);
+    (o.lines || []).forEach(function (l) {
+      var amt = money(l.qty * l.price);
+      if (S.rates) { wrapText(l.name, W).forEach(function (x) { row(x); }); row(lr('  ' + l.qty + ' x ' + money(l.price), amt)); }
+      else { var ls = wrapText(l.qty + ' x ' + l.name, W - amt.length - 1); ls.forEach(function (x, i) { row(i === ls.length - 1 ? lr(x, amt) : x); }); }
+    });
+    row(line);
+    if (gst > 0 && S.breakup) {
+      row(lr('Subtotal', money(sub)));
+      gstLines(gst, rate).forEach(function (g) { row(lr(g[0], money(g[1]))); });
+    }
+    row(lr('TOTAL', 'Rs ' + money(o.total)), { b: 1 });
+    if (S.pay) {
+      var sp = splitOf(o), k = payKind(o);
+      if (k === 'Split') { row(lr('Paid by Cash', money(sp.cash))); row(lr('Paid by UPI', money(sp.upi))); }
+      else row(lr('Paid by', k));
+    }
+    if (S.footer && b.footer) { row(line); wrapText(b.footer, W).forEach(function (x) { row(x, { c: 1 }); }); }
+    return rows;
+  }
+  function billHtml(rows) {
+    return '<div class="billp" style="width:' + state.bill.width + 'ch">' + rows.map(function (r) {
+      return '<div class="bl' + (r.c ? ' c' : '') + (r.b ? ' b' : '') + (r.s === 2 ? ' d' : '') + '">' + esc(r.t || ' ') + '</div>';
+    }).join('') + '</div>';
+  }
+  /* ESC/POS: the command language that nearly all receipt printers understand. */
+  function escposBytes(rows) {
+    var out = [0x1b, 0x40];
+    rows.forEach(function (r) {
+      out.push(0x1b, 0x61, r.c ? 1 : 0, 0x1b, 0x45, r.b ? 1 : 0, 0x1d, 0x21, r.s === 2 ? 0x11 : 0);
+      for (var i = 0; i < r.t.length; i++) out.push(r.t.charCodeAt(i) & 0x7f);
+      out.push(0x0a);
+    });
+    out.push(0x1b, 0x61, 0, 0x1b, 0x45, 0, 0x1d, 0x21, 0, 0x1b, 0x64, 4);
+    return new Uint8Array(out);
+  }
+  var PR_SERVICES = ['000018f0-0000-1000-8000-00805f9b34fb', 'e7810a71-73ae-499d-8c15-faa9aef0c3f2', '49535343-fe7d-4ae5-8fa9-9fafd205e455', '0000ff00-0000-1000-8000-00805f9b34fb', '0000fee7-0000-1000-8000-00805f9b34fb', '0000ffe0-0000-1000-8000-00805f9b34fb', '0000ae30-0000-1000-8000-00805f9b34fb', '0000fff0-0000-1000-8000-00805f9b34fb'];
+  function btSupported() { return !!(navigator.bluetooth && navigator.bluetooth.requestDevice); }
+  function prConnected() { var pr = ui.pr; return !!(pr.dev && pr.dev.gatt && pr.dev.gatt.connected && pr.chr); }
+  async function prFind(dev) {
+    var srv = await dev.gatt.connect(), list = await srv.getPrimaryServices();
+    for (var i = 0; i < list.length; i++) {
+      var cs = await list[i].getCharacteristics();
+      for (var j = 0; j < cs.length; j++) if (cs[j].properties.write || cs[j].properties.writeWithoutResponse) return cs[j];
+    }
+    var e = new Error('nowrite'); e.code = 'nowrite'; throw e;
+  }
+  async function prEnsure() {
+    var pr = ui.pr;
+    if (prConnected()) return;
+    if (!btSupported()) { var e = new Error('nobt'); e.code = 'nobt'; throw e; }
+    if (!pr.dev) {
+      pr.dev = await navigator.bluetooth.requestDevice({ acceptAllDevices: true, optionalServices: PR_SERVICES });
+      pr.dev.addEventListener('gattserverdisconnected', function () { pr.chr = null; render(); });
+    }
+    try { pr.chr = await prFind(pr.dev); pr.name = pr.dev.name || 'Printer'; }
+    catch (err) { pr.dev = null; pr.chr = null; throw err; }
+  }
+  async function prWrite(bytes) {
+    var c = ui.pr.chr, fast = !!c.properties.writeWithoutResponse;
+    for (var i = 0; i < bytes.length; i += 20) {
+      var chunk = bytes.slice(i, i + 20);
+      if (fast) { await c.writeValueWithoutResponse(chunk); await sleep(18); } else await c.writeValue(chunk);
+    }
+  }
+  function prMsg(e) {
+    var n = e && (e.code || e.name);
+    if (n === 'nobt') return 'This browser cannot use Bluetooth. Open the site in Chrome on an Android phone.';
+    if (n === 'NotFoundError') return '';
+    if (n === 'nowrite') return 'That device does not accept print data. Choose your receipt printer.';
+    if (n === 'SecurityError' || n === 'NotAllowedError') return 'Bluetooth is blocked. Allow it for this site in Chrome and try again.';
+    return 'Could not reach the printer. Switch it on, keep it close and try again.';
+  }
+  async function btPrint(o) {
+    var pr = ui.pr;
+    if (pr.busy) return;
+    pr.busy = true; pr.err = ''; render();
+    try { await prEnsure(); await prWrite(escposBytes(billRows(o))); toast('Bill sent to ' + pr.name); }
+    catch (e) { pr.err = prMsg(e); if (!prConnected()) { try { if (pr.dev && pr.dev.gatt.connected) pr.dev.gatt.disconnect(); } catch (x) {} pr.dev = null; pr.chr = null; } }
+    pr.busy = false; render();
+  }
+  function webPrint(o) {
+    var pa = document.getElementById('printarea');
+    pa.innerHTML = billHtml(billRows(o));
+    document.body.classList.add('printing');
+    try { window.print(); } catch (e) { toast('Printing is not available in this view.'); }
+    setTimeout(function () { document.body.classList.remove('printing'); }, 600);
+  }
+  window.addEventListener('afterprint', function () { document.body.classList.remove('printing'); });
+  function sampleOrder() {
+    var lines = [{ name: 'Pani Puri (6 pcs)', cat: 'Chaats', price: 40, qty: 2 }, { name: 'Masala Chai', cat: 'Beverages', price: 30, qty: 1 }];
+    var g = withGst(110);
+    return { id: 'sample', ts: Date.now(), day: todayKey(), table: 'Table 1', waiter: 'Test', lines: lines, sub: g.sub, gst: g.gst, rate: gstOn() ? state.bill.rate : 0, total: g.total, pay: 'Cash', cash: g.total, upi: 0, _n: 1 };
+  }
+
   function summarize(os) {
-    var r = { count: os.length, total: 0, cash: 0, upi: 0, cn: 0, un: 0, sn: 0, days: {}, cats: {}, items: {}, qty: 0 };
+    var r = { count: os.length, total: 0, gst: 0, cash: 0, upi: 0, cn: 0, un: 0, sn: 0, days: {}, cats: {}, items: {}, qty: 0 };
     os.forEach(function (o) {
       var t = o.total || 0;
-      r.total += t;
+      r.total += t; r.gst += o.gst || 0;
       var sp = splitOf(o); r.cash += sp.cash; r.upi += sp.upi;
       if (sp.cash > 0) r.cn++;
       if (sp.upi > 0) r.un++;
@@ -579,6 +764,7 @@ label { display: grid; gap: 6px; font-weight: 600; font-size: 14px; }
         DB.collection('items').onSnapshot(function (s) { cb.items(rows(s), !s.metadata.fromCache); }, cb.dead);
         DB.collection('tables').onSnapshot(function (s) { var r = rows(s); realTables = r.map(function (t) { return t.id; }); cb.tables(r.length ? r : defaultTables(), !s.metadata.fromCache); }, cb.dead);
         DB.collection('open').onSnapshot(function (s) { var m = {}; rows(s).forEach(function (r) { m[r.id] = r; }); cb.open(m); }, cb.dead);
+        DB.doc('config/bill').onSnapshot(function (s) { cb.bill(s.exists ? s.data() : null); }, cb.dead);
         DB.doc('config/admin').onSnapshot(function (s) {
           var d = s.exists ? s.data() : null;
           pinHash = d && d.pin ? String(d.pin) : null;
@@ -634,6 +820,7 @@ label { display: grid; gap: 6px; font-weight: 600; font-size: 14px; }
         return pinHash === (await hashPin(p)) || pinHash === 'p:' + p;
       },
       setPin: async function (p) { await DB.doc('config/admin').set({ pin: await hashPin(p), changedAt: Date.now() }); },
+      saveBill: function (b) { return DB.doc('config/bill').set(b); },
       setAdminPin: function () {}
     };
   }
@@ -654,7 +841,7 @@ label { display: grid; gap: 6px; font-weight: 600; font-size: 14px; }
     async function pullMenu() {
       var j = await api('/menu');
       var s = JSON.stringify(j);
-      if (s !== lastMenu) { lastMenu = s; cb.cats(j.cats || [], true); cb.items(j.items || [], true); }
+      if (s !== lastMenu) { lastMenu = s; cb.cats(j.cats || [], true); cb.items(j.items || [], true); cb.bill(j.bill || null); }
       cb.pin(!!j.pinIsDefault);
     }
     async function pullOrders() {
@@ -693,9 +880,10 @@ label { display: grid; gap: 6px; font-weight: 600; font-size: 14px; }
       },
       setRange: function (from, to) { range = { from: from, to: to }; lastOrders = ''; pullOrders().then(function () { cb.net(true); }, function () { cb.net(false); }); },
       addOrder: async function (o) {
-        await api('/orders', { method: 'POST', body: JSON.stringify(o) });
+        var j = await api('/orders', { method: 'POST', body: JSON.stringify(o) });
         saveDone = Date.now(); lastOpen = '';
         pullOrders().catch(function () {}); pullOpen().catch(function () {});
+        return j;
       },
       updateOrderPay: async function (o, f) {
         await api('/orders/' + o.day + '/' + encodeURIComponent(o.id), { method: 'PUT', body: JSON.stringify({ pay: f.pay, cash: f.cash, upi: f.upi }) });
@@ -733,6 +921,7 @@ label { display: grid; gap: 6px; font-weight: 600; font-size: 14px; }
       },
       resetMenu: async function () { await api('/menu/reset', { method: 'POST' }); lastMenu = ''; await pullMenu(); },
       deleteCat: function (id) { return this.putMenu(function (m) { m.cats = m.cats.filter(function (c) { return c.id !== id; }); m.items = m.items.filter(function (i) { return i.cat !== id; }); }); },
+      saveBill: async function (b) { await api('/bill', { method: 'PUT', body: JSON.stringify(b) }); lastMenu = ''; cb.bill(b); },
       verifyPin: async function (p) { var j = await api('/pin/verify', { method: 'POST', body: JSON.stringify({ pin: p }) }); return !!j.ok; },
       setPin: async function (p) { await api('/pin', { method: 'PUT', body: JSON.stringify({ newPin: p }) }); adminPin = p; cb.pin(false); },
       setAdminPin: function (p) { adminPin = p; }
@@ -758,6 +947,7 @@ label { display: grid; gap: 6px; font-weight: 600; font-size: 14px; }
       if (ui.tableId && !dirty[ui.tableId] && !ui.placing) { var cur = state.open[ui.tableId] || {}; ui.cart = cloneCart(cur.cart); ui.ticks[ui.tableId] = cloneTicks(cur.ticks); }
       renderData();
     },
+    bill: function (b) { state.bill = mergeBill(b); renderData(); },
     pin: function (isDefault) { state.pinDefault = isDefault; ui.cfg = true; renderData(); },
     dead: function () { ui.failed = true; renderData(); },
     net: function (ok) { if (ok) { ui.slow = false; ui.failed = false; } else ui.slow = true; renderData(); },
@@ -877,7 +1067,7 @@ label { display: grid; gap: 6px; font-weight: 600; font-size: 14px; }
       function pb(v) { return '<button type="button" class="' + (pay === v ? 'on ' + v : '') + '" data-act="setpay" data-id="' + o.id + '" data-v="' + v + '" aria-pressed="' + (pay === v) + '">' + v + '</button>'; }
       ctl = '<div class="admrow"><div class="paysw" role="group" aria-label="Payment type">' + pb('Cash') + pb('UPI') + pb('Split') + '</div><button type="button" class="mini del" data-act="del-ask" data-kind="order" data-id="' + o.id + '">Delete</button></div>';
     }
-    return '<article class="card order"><div class="top1"><b>#' + o._n + ' · ' + esc(o.table || '—') + '</b><span class="muted tab-num">' + when + '</span></div><div class="sub">Taken by ' + esc(o.waiter || 'Waiter') + '</div><p class="what">' + what + '</p><div class="bot">' + payBadges(o) + '<strong>' + inr(o.total) + '</strong></div>' + ctl + '</article>';
+    return '<article class="card order"><div class="top1"><b>#' + o._n + ' · ' + esc(o.table || '—') + '</b><span class="muted tab-num">' + when + '</span></div><div class="sub">Taken by ' + esc(o.waiter || 'Waiter') + '</div><p class="what">' + what + '</p><div class="bot">' + payBadges(o) + '<strong>' + inr(o.total) + '</strong></div><div class="billrow"><button type="button" class="mini" data-act="show-bill" data-id="' + o.id + '">Print bill</button></div>' + ctl + '</article>';
   }
   function orderById(id) { return state.orders.filter(function (o) { return o.id === id; })[0]; }
   function viewOrders() {
@@ -960,7 +1150,8 @@ label { display: grid; gap: 6px; font-weight: 600; font-size: 14px; }
     var out = head + '<div class="card hero"><small>Sales ' + (isSingle() ? (ui.range.from === todayKey() ? 'today' : 'on ' + esc(rangeLabel())) : esc(rangeLabel())) + '</small><strong>' + inr(r.total) + '</strong></div>';
     if (!r.count) return out + '<p class="empty">No sales recorded for this period.</p>';
     var cp = r.total ? Math.round(r.cash / r.total * 100) : 0;
-    out += '<div class="grid2" style="margin-top:12px"><div class="card"><small>Orders</small><strong>' + r.count + '</strong></div><div class="card"><small>Average bill</small><strong>' + inr(Math.round(r.total / r.count)) + '</strong></div></div>';
+    out += '<div class="grid2" style="margin-top:12px"><div class="card"><small>Orders</small><strong>' + r.count + '</strong></div><div class="card"><small>Average bill</small><strong>' + inr(Math.round(r.total / r.count)) + '</strong></div></div>' +
+      (r.gst > 0 ? '<div class="card" style="margin-top:12px"><small>GST collected (already inside the total)</small><strong>' + inr(r.gst) + '</strong></div>' : '');
     out += '<div class="sec"><h2>Cash and UPI</h2></div><div class="card"><div class="split" aria-hidden="true"><i class="c" style="width:' + cp + '%"></i><i class="u" style="width:' + (100 - cp) + '%"></i></div><div class="legend">' +
       '<div><span class="l"><i class="sw" style="background:var(--cash)"></i>Cash</span><span class="v">' + inr(r.cash) + '<span>' + r.cn + ' order' + (r.cn === 1 ? '' : 's') + '</span></span></div>' +
       '<div><span class="l"><i class="sw" style="background:var(--upi)"></i>UPI</span><span class="v">' + inr(r.upi) + '<span>' + r.un + ' order' + (r.un === 1 ? '' : 's') + '</span></span></div></div>' + (r.sn ? '<p class="muted" style="margin-top:10px">' + r.sn + ' order' + (r.sn === 1 ? ' was' : 's were') + ' paid part in Cash and part in UPI, so ' + (r.sn === 1 ? 'it is' : 'they are') + ' counted under both.</p>' : '') + '</div>';
@@ -1025,6 +1216,7 @@ label { display: grid; gap: 6px; font-weight: 600; font-size: 14px; }
     if (ui.adminView === 'orders') return viewAdminOrders();
     if (ui.adminView === 'reports') return viewReports();
     if (ui.adminView === 'graph') return backBtn() + viewGraph();
+    if (ui.adminView === 'bill') return viewBillAdmin();
     if (ui.adminView === 'sales') return backBtn() + viewSales();
     function card(act, v, title, sub) { return '<button type="button" class="acard" data-act="' + act + '"' + (v ? ' data-v="' + v + '"' : '') + '><b>' + title + '</b><span>' + sub + '</span><i aria-hidden="true">›</i></button>'; }
     return '<h2 class="page-title">Admin</h2><p class="muted">Changes show on every phone straight away. Admin locks itself 10 minutes after you unlock it.</p><div class="acards">' +
@@ -1032,8 +1224,17 @@ label { display: grid; gap: 6px; font-weight: 600; font-size: 14px; }
       card('admin-go', 'orders', 'Manage orders', 'Delete an order made by mistake or change Cash / UPI') +
       card('admin-go', 'sales', 'Sales', 'Totals, Cash and UPI received, best sellers, day by day') +
       card('admin-go', 'graph', 'Sales graph', 'See how sales are going, day by day or hour by hour') +
+      card('admin-go', 'bill', 'Bill and printing', 'GSTIN, GST rate, what prints on the bill, Bluetooth printer') +
       card('admin-go', 'reports', 'Download reports', 'Sales and items sold for a date range, as files for Excel') +
       card('change-pin', '', 'Change PIN', PIN_LEN + ' digits, same on every phone') + '</div>';
+  }
+  function viewBillAdmin() {
+    var b = state.bill, pr = ui.pr, shown = Object.keys(b.show).filter(function (k) { return b.show[k]; }).length;
+    function card(act, v, title, sub) { return '<button type="button" class="acard" data-act="' + act + '"' + (v ? ' data-v="' + v + '"' : '') + '><b>' + title + '</b><span>' + sub + '</span><i aria-hidden="true">›</i></button>'; }
+    return backBtn() + '<h2 class="page-title">Bill and printing</h2><p class="muted">These settings are shared by every phone. Each phone connects to its own Bluetooth printer.</p><div class="acards">' +
+      card('bill-edit', 'biz', 'Business and GST', (b.gstOn ? 'GST ' + b.rate + '% added on top' : 'GST is off') + (b.gstin ? ' · GSTIN ' + esc(b.gstin) : ' · no GSTIN yet')) +
+      card('bill-edit', 'show', 'What prints on the bill', shown + ' of ' + Object.keys(b.show).length + ' parts on · ' + (b.width === 48 ? '80 mm' : '58 mm') + ' paper') +
+      card('bill-test', '', 'Printer and test bill', prConnected() ? 'Connected to ' + esc(pr.name) : btSupported() ? 'Not connected on this phone. Tap to connect and print a test bill' : 'Bluetooth needs Chrome on Android. You can still print with the browser') + '</div>';
   }
   /* ---------- downloads (CSV opens in Excel and Google Sheets) ---------- */
   function csvCell(v) {
@@ -1058,21 +1259,21 @@ label { display: grid; gap: 6px; font-weight: 600; font-size: 14px; }
   function rangeTag() { return isSingle() ? ui.range.from : ui.range.from + '_to_' + ui.range.to; }
   function salesRows() {
     var by = {};
-    function blank() { return { n: 0, co: 0, uo: 0, bo: 0, cash: 0, upi: 0 }; }
+    function blank() { return { n: 0, co: 0, uo: 0, bo: 0, cash: 0, upi: 0, gst: 0 }; }
     for (var d = ui.range.from; d <= ui.range.to; d = addDays(d, 1)) by[d] = blank();
     state.orders.forEach(function (o) {
       var r = by[o.day] || (by[o.day] = blank()), sp = splitOf(o);
-      r.n++; r.cash += sp.cash; r.upi += sp.upi;
+      r.n++; r.cash += sp.cash; r.upi += sp.upi; r.gst += o.gst || 0;
       if (sp.cash > 0 && sp.upi > 0) r.bo++; else if (sp.upi > 0) r.uo++; else r.co++;
     });
-    var rows = [['Date', 'Orders', 'Paid by Cash only', 'Paid by UPI only', 'Paid by both', 'Cash received', 'UPI received', 'Total sales', 'Average bill']];
+    var rows = [['Date', 'Orders', 'Paid by Cash only', 'Paid by UPI only', 'Paid by both', 'Cash received', 'UPI received', 'Total sales', 'Average bill', 'GST collected']];
     var tot = blank();
     Object.keys(by).sort().forEach(function (k) {
       var r = by[k];
-      rows.push([k, r.n, r.co, r.uo, r.bo, r.cash, r.upi, r.cash + r.upi, r.n ? (r.cash + r.upi) / r.n : 0]);
+      rows.push([k, r.n, r.co, r.uo, r.bo, r.cash, r.upi, r.cash + r.upi, r.n ? (r.cash + r.upi) / r.n : 0, r.gst]);
       Object.keys(tot).forEach(function (f) { tot[f] += r[f]; });
     });
-    rows.push(['Total', tot.n, tot.co, tot.uo, tot.bo, tot.cash, tot.upi, tot.cash + tot.upi, tot.n ? (tot.cash + tot.upi) / tot.n : 0]);
+    rows.push(['Total', tot.n, tot.co, tot.uo, tot.bo, tot.cash, tot.upi, tot.cash + tot.upi, tot.n ? (tot.cash + tot.upi) / tot.n : 0, tot.gst]);
     return rows;
   }
   function itemRows() {
@@ -1164,6 +1365,7 @@ label { display: grid; gap: 6px; font-weight: 600; font-size: 14px; }
         return '<li><button type="button" class="tick' + (on ? ' on' : '') + '" role="checkbox" aria-checked="' + on + '" aria-label="Confirm ' + esc(l.name) + '" data-act="tick" data-id="' + l.id + '">' + svg('check', 18) + '</button><div class="meta"><b>' + esc(l.name) + '</b><span>' + inr(l.price) + ' each</span></div>' + stepper(l.id, l.qty) + '<strong class="lt">' + inr(l.qty * l.price) + '</strong></li>';
       }).join('') + '</ul>' +
       '<p class="ticknote">' + (allDone ? 'All items confirmed.' : 'Tick each item to confirm it: ' + done + ' of ' + t.lines.length + ' done.') + '</p>' +
+      (t.gst > 0 ? '<div class="subrow"><span>Subtotal</span><span>' + inr(t.sub) + '</span></div>' + gstLines(t.gst, state.bill.rate).map(function (g) { return '<div class="subrow"><span>' + g[0] + '</span><span>' + inr(g[1]) + '</span></div>'; }).join('') : '') +
       '<div class="totalrow"><span>Total</span><strong>' + inr(t.total) + '</strong></div>' +
       '<p class="lbl">Payment received by</p><div class="seg">' + ['Cash', 'UPI', 'Split'].map(function (v) { return '<button data-act="pay" data-v="' + v + '" class="' + (ui.draft.pay === v ? 'on ' + v : '') + '" aria-pressed="' + (ui.draft.pay === v) + '">' + (v === 'Split' ? 'Cash + UPI' : v) + '</button>'; }).join('') + '</div>' +
       (ui.draft.pay === 'Split' ? splitBox(ui.draft, ps.sc, t.total, 'f-cash', 'f-upi', 'splitnote') : '') +
@@ -1175,6 +1377,37 @@ label { display: grid; gap: 6px; font-weight: 600; font-size: 14px; }
     var sc = splitCalc(s, o.total);
     return sh('Cash and UPI') + '<div class="totalrow"><span>Bill total</span><strong>' + inr(o.total) + '</strong></div><p class="muted" style="margin:0 0 10px">Type either amount. The other fills in the rest.</p>' +
       splitBox(s, sc, o.total, 'f-scash', 'f-supi', 'splitnote2') + '<button class="btn" data-act="save-split"' + (sc.ok ? '' : ' disabled') + '>Save payment</button>';
+  }
+  function sheetBill(s) {
+    var o = s.o, pr = ui.pr, wait = state.bill.show.billno && !o._n && !ui.got.orders && !s.test;
+    var status = prConnected() ? '<p class="prline ok">Printer connected: ' + esc(pr.name) + '</p>' : btSupported() ? '<p class="prline">No printer connected on this phone yet. Switch your printer on, then tap the button to choose it.</p>' : '<p class="prline">Bluetooth printing works in Chrome on Android. On this browser, use “Print with browser”.</p>';
+    return sh(s.fresh ? 'Order placed' : s.test ? 'Test bill' : 'Bill') +
+      (s.fresh ? '<p class="muted" style="margin-bottom:12px">Paid by ' + payText(o) + '. Print the bill for the customer?</p>' : '') +
+      billHtml(billRows(o)) + status + '<p class="err" role="alert">' + esc(pr.err) + '</p>' +
+      '<div class="btnrow"><button class="btn" data-act="bt-print"' + (pr.busy || wait || !btSupported() ? ' disabled' : '') + '>' + (pr.busy ? 'Printing…' : wait ? 'Loading…' : prConnected() ? 'Print bill' : 'Connect printer and print') + '</button>' +
+      '<button class="btn plain" data-act="web-print"' + (wait ? ' disabled' : '') + '>Print with browser</button><button class="btn plain" data-act="close">' + (s.fresh ? 'Done' : 'Close') + '</button></div>';
+  }
+  function sheetBillBiz(s) {
+    var b = state.bill;
+    return sh('Business and GST') + '<form data-form="billbiz" novalidate><label>Name on the bill<input id="f-bname" value="' + esc(b.name) + '" maxlength="60" autocomplete="off"></label>' +
+      '<label>Address<textarea id="f-baddr" maxlength="160" placeholder="Shop number, street, city">' + esc(b.addr) + '</textarea></label>' +
+      '<div class="two"><label>Phone<input id="f-bphone" inputmode="tel" value="' + esc(b.phone) + '" maxlength="30" autocomplete="off"></label><label>GSTIN<input id="f-bgstin" value="' + esc(b.gstin) + '" maxlength="15" placeholder="15 characters" autocapitalize="characters" autocomplete="off"></label></div>' +
+      '<label class="check"><input type="checkbox" id="f-bgston"' + (b.gstOn ? ' checked' : '') + '> Charge GST on every bill</label>' +
+      '<div class="two"><label>GST rate (%)<input id="f-brate" inputmode="decimal" value="' + esc(b.rate) + '" autocomplete="off"></label><label class="check" style="align-self:end;min-height:46px"><input type="checkbox" id="f-bsplit"' + (b.split ? ' checked' : '') + '> Show CGST + SGST</label></div>' +
+      '<p class="muted" style="font-size:13px">GST is added on top of the menu prices, so a ₹100 item at 5% is billed as ₹105. Orders already placed are not changed.</p>' +
+      '<label>Message at the bottom<input id="f-bfoot" value="' + esc(b.footer) + '" maxlength="100" autocomplete="off"></label>' +
+      '<p class="err" role="alert">' + esc(s.err || '') + '</p><button class="btn" type="submit"' + (ui.busy ? ' disabled' : '') + '>Save for all phones</button></form>';
+  }
+  var SHOW_LABELS = [['name', 'Business name'], ['addr', 'Address'], ['phone', 'Phone number'], ['gstin', 'GSTIN (and “Tax invoice” when GST is charged)'], ['billno', 'Bill number'], ['date', 'Date and time'], ['table', 'Table'], ['waiter', 'Waiter name'], ['rates', 'Quantity × rate under each item'], ['breakup', 'Subtotal and CGST / SGST lines'], ['pay', 'How it was paid'], ['footer', 'Message at the bottom']];
+  function sheetBillShow(s) {
+    var b = state.bill;
+    return sh('What prints on the bill') + '<form data-form="billshow" novalidate><div class="checks">' + SHOW_LABELS.map(function (x) {
+      return '<label class="check"><input type="checkbox" id="f-s-' + x[0] + '"' + (b.show[x[0]] ? ' checked' : '') + '> ' + x[1] + '</label>';
+    }).join('') + '</div>' +
+      '<div class="two"><label>Paper<select id="f-bwidth"><option value="32"' + (b.width === 32 ? ' selected' : '') + '>58 mm</option><option value="48"' + (b.width === 48 ? ' selected' : '') + '>80 mm</option></select></label>' +
+      '<label>After checkout<select id="f-bafter"><option value="ask"' + (b.after === 'ask' ? ' selected' : '') + '>Show the bill</option><option value="auto"' + (b.after === 'auto' ? ' selected' : '') + '>Print straight away</option><option value="off"' + (b.after === 'off' ? ' selected' : '') + '>Do nothing</option></select></label></div>' +
+      '<p class="muted" style="font-size:13px">“Print straight away” needs the printer already connected on that phone. Otherwise the bill is shown instead.</p>' +
+      '<p class="err" role="alert">' + esc(s.err || '') + '</p><button class="btn" type="submit"' + (ui.busy ? ' disabled' : '') + '>Save for all phones</button></form>';
   }
   function sheetItem(s) {
     var it = s.id ? itemById(s.id) : null;
@@ -1214,7 +1447,7 @@ label { display: grid; gap: 6px; font-weight: 600; font-size: 14px; }
   function sheetHtml() {
     var s = ui.sheet;
     if (!s) return '';
-    var body = s.type === 'cart' ? sheetCart() : s.type === 'item' ? sheetItem(s) : s.type === 'cat' ? sheetCat(s) : s.type === 'pin' ? sheetPin(s) : s.type === 'table' ? sheetTable(s) : s.type === 'paysplit' ? sheetPaySplit(s) : sheetConfirm(s);
+    var body = s.type === 'cart' ? sheetCart() : s.type === 'item' ? sheetItem(s) : s.type === 'cat' ? sheetCat(s) : s.type === 'pin' ? sheetPin(s) : s.type === 'table' ? sheetTable(s) : s.type === 'paysplit' ? sheetPaySplit(s) : s.type === 'bill' ? sheetBill(s) : s.type === 'billbiz' ? sheetBillBiz(s) : s.type === 'billshow' ? sheetBillShow(s) : sheetConfirm(s);
     return '<div class="scrim" data-act="close"></div><div class="sheet"><div class="panel ' + (ui.anim ? 'in' : '') + '" role="dialog" aria-modal="true">' + body + '</div></div>';
   }
 
@@ -1246,7 +1479,7 @@ label { display: grid; gap: 6px; font-weight: 600; font-size: 14px; }
     var ps = $sheet.querySelector('.panel');
     var pst = ps ? ps.scrollTop : 0;
     var saved = {}, af = document.activeElement && document.activeElement.id ? document.activeElement.id : '';
-    $sheet.querySelectorAll('input,select').forEach(function (x) { if (x.id) saved[x.id] = x.type === 'checkbox' ? x.checked : x.value; });
+    $sheet.querySelectorAll('input,select,textarea').forEach(function (x) { if (x.id) saved[x.id] = x.type === 'checkbox' ? x.checked : x.value; });
     $root.innerHTML = header() + '<main>' + banner() + view() + '</main>' + cartbar() + nav();
     var sideNew = document.querySelector('.side');
     if (sideNew) sideNew.scrollTop = sst;
@@ -1299,7 +1532,7 @@ label { display: grid; gap: 6px; font-weight: 600; font-size: 14px; }
     var o = {
       ts: Date.now(), day: today, table: tb.name, tableId: tb.id, waiter: ui.draft.waiter.trim(),
       lines: t.lines.map(function (l) { return { name: l.name, cat: l.cat, price: l.price, qty: l.qty }; }),
-      total: t.total
+      sub: t.sub, gst: t.gst, rate: t.gst > 0 ? state.bill.rate : 0, total: t.total
     };
     var f;
     if (ui.draft.pay === 'Split') { var sc = splitCalc(ui.draft, t.total); if (!sc.ok) return; f = payFields(t.total, sc.c, sc.u); }
@@ -1309,12 +1542,15 @@ label { display: grid; gap: 6px; font-weight: 600; font-size: 14px; }
     try {
       var dd = dirty[tb.id];
       if (dd) { clearTimeout(dd.timer); if (dd.p) await dd.p; }
-      await Promise.race([backend.addOrder(o), timeout(15000)]);
+      var saved = await Promise.race([backend.addOrder(o), timeout(15000)]);
+      var bo = Object.assign({}, o); if (saved && saved.ts) { bo.ts = saved.ts; bo.id = saved.id; }
       setWaiter(o.waiter);
       if (dirty[tb.id]) { clearTimeout(dirty[tb.id].timer); delete dirty[tb.id]; }
       delete state.open[tb.id];
-      delete ui.ticks[tb.id]; ui.cart = {}; ui.tableId = null; ui.draft.pay = null; ui.draft.cash = ''; ui.draft.upi = ''; ui.draft.last = null; ui.sheet = null; ui.placing = false;
+      delete ui.ticks[tb.id]; ui.cart = {}; ui.tableId = null; ui.draft.pay = null; ui.draft.cash = ''; ui.draft.upi = ''; ui.draft.last = null; ui.placing = false;
+      ui.sheet = state.bill.after === 'off' ? null : { type: 'bill', o: bo, fresh: true }; ui.anim = !!ui.sheet;
       if (ui.range.to !== today) setRange(today, today); else render();
+      if (state.bill.after === 'auto' && prConnected()) btPrint(bo);
       toast('Order placed · ' + payText(o) + ' · ' + inr(o.total));
     } catch (e) {
       ui.placing = false; render();
@@ -1361,6 +1597,11 @@ label { display: grid; gap: 6px; font-weight: 600; font-size: 14px; }
       ui.adminView = el.dataset.v; ui.graphSel = null; window.scrollTo(0, 0);
       if (el.dataset.v === 'graph' && isSingle()) setRange(addDays(todayKey(), -29), todayKey()); else render();
     }
+    else if (a === 'bill-edit' && ui.admin) openSheet({ type: el.dataset.v === 'biz' ? 'billbiz' : 'billshow' });
+    else if (a === 'bill-test' && ui.admin) { ui.pr.err = ''; openSheet({ type: 'bill', o: sampleOrder(), test: true }); }
+    else if (a === 'show-bill') { var bo2 = orderById(id); if (bo2) { ui.pr.err = ''; openSheet({ type: 'bill', o: Object.assign({}, bo2) }); } }
+    else if (a === 'bt-print') { if (ui.sheet && ui.sheet.type === 'bill') btPrint(ui.sheet.o); }
+    else if (a === 'web-print') { if (ui.sheet && ui.sheet.type === 'bill') webPrint(ui.sheet.o); }
     else if (a === 'gsel' && ui.admin) { ui.graphSel = ui.graphSel === el.dataset.id ? null : el.dataset.id; render(); }
     else if (a === 'setpay' && ui.admin) {
       var po = orderById(id), pv = el.dataset.v;
@@ -1472,6 +1713,21 @@ label { display: grid; gap: 6px; font-weight: 600; font-size: 14px; }
       var tlist = state.tables.map(function (t) { return { id: t.id, name: t.id === s.id ? tn : t.name, pos: t.pos || 0 }; });
       if (!s.id) tlist.push({ id: uid(), name: tn, pos: Date.now() });
       guarded(function () { return backend.putTables(tlist); }, 'Table saved');
+    } else if (f === 'billbiz') {
+      var gs = document.getElementById('f-bgstin').value.toUpperCase().replace(/\s+/g, '');
+      var rt = parseFloat(document.getElementById('f-brate').value), on = document.getElementById('f-bgston').checked;
+      if (gs && !/^\d{2}[A-Z]{5}\d{4}[A-Z][A-Z\d]Z[A-Z\d]$/.test(gs)) { s.err = 'GSTIN should be 15 characters, like 29ABCDE1234F1Z5.'; render(); return; }
+      if (isNaN(rt) || rt < 0 || rt > 40) { s.err = 'Enter a GST rate between 0 and 40.'; render(); return; }
+      if (on && !(rt > 0)) { s.err = 'Enter the GST rate, or turn GST off.'; render(); return; }
+      var nb = mergeBill(state.bill);
+      nb.name = document.getElementById('f-bname').value.trim(); nb.addr = document.getElementById('f-baddr').value.trim(); nb.phone = document.getElementById('f-bphone').value.trim();
+      nb.gstin = gs; nb.gstOn = on; nb.rate = Math.round(rt * 100) / 100; nb.split = document.getElementById('f-bsplit').checked; nb.footer = document.getElementById('f-bfoot').value.trim();
+      guarded(function () { return backend.saveBill(nb); }, 'Bill settings saved');
+    } else if (f === 'billshow') {
+      var nb2 = mergeBill(state.bill);
+      SHOW_LABELS.forEach(function (x) { nb2.show[x[0]] = document.getElementById('f-s-' + x[0]).checked; });
+      nb2.width = parseInt(document.getElementById('f-bwidth').value, 10) === 48 ? 48 : 32; nb2.after = document.getElementById('f-bafter').value;
+      guarded(function () { return backend.saveBill(nb2); }, 'Bill settings saved');
     } else if (f === 'pin') {
       var p = document.getElementById('f-pin').value.trim();
       if (!/^\d{6}$/.test(p)) { s.err = 'Use exactly 6 digits.'; render(); return; }
