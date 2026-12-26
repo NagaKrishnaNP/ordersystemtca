@@ -12,6 +12,8 @@
 //   PUT  /api/orders/:day/:id       change how an order was paid: Cash, UPI or a Cash + UPI split (admin PIN required)
 //   DELETE /api/orders/:day/:id     delete an order (admin PIN required)
 //   POST /api/orders                check out: saves the order and clears that table's open order
+//   GET  /api/bill                  bill and GST settings (also sent with /api/menu)
+//   PUT  /api/bill                  save bill and GST settings (admin PIN required)
 //   POST /api/pin/verify            check a PIN
 //   PUT  /api/pin                   change the PIN (current PIN required)
 import { getStore } from '@netlify/blobs';
@@ -237,7 +239,37 @@ function splitPay(total, pay, cash, upi) {
   return { pay: 'Split', cash: c, upi: u };
 }
 
-function cleanOrder(body) {
+
+// Bill, GST and printing settings. Shared by every phone.
+const BILL_SHOW = ['name', 'addr', 'phone', 'gstin', 'billno', 'date', 'table', 'waiter', 'rates', 'breakup', 'pay', 'footer'];
+function defaultBill() {
+  return {
+    name: 'The Chatpata Affair', addr: '', phone: '', gstin: '', footer: 'Thank you! Visit again',
+    gstOn: false, rate: 5, split: true, width: 32, after: 'ask',
+    show: { name: true, addr: true, phone: true, gstin: true, billno: true, date: true, table: true, waiter: false, rates: true, breakup: true, pay: true, footer: true },
+  };
+}
+function cleanBill(b) {
+  if (!b || typeof b !== 'object') return null;
+  const d = defaultBill();
+  const gstin = String(b.gstin || '').toUpperCase().replace(/\s+/g, '');
+  if (gstin && !/^\d{2}[A-Z]{5}\d{4}[A-Z][A-Z\d]Z[A-Z\d]$/.test(gstin)) return null;
+  const rate = Math.round(num(b.rate) * 100) / 100;
+  if (!(rate >= 0 && rate <= 40)) return null;
+  const show = {};
+  for (const k of BILL_SHOW) show[k] = b.show && k in b.show ? !!b.show[k] : d.show[k];
+  return {
+    name: str(b.name, 60), addr: str(b.addr, 160), phone: str(b.phone, 30), gstin, footer: str(b.footer, 100),
+    gstOn: !!b.gstOn, rate, split: !!b.split, width: b.width === 48 ? 48 : 32,
+    after: ['off', 'ask', 'auto'].includes(b.after) ? b.after : 'ask', show,
+  };
+}
+async function readBill(store) {
+  const saved = await store.get('bill', { type: 'json' });
+  return saved ? { ...defaultBill(), ...saved, show: { ...defaultBill().show, ...(saved.show || {}) } } : defaultBill();
+}
+
+function cleanOrder(body, bill) {
   if (!body || !Array.isArray(body.lines) || body.lines.length < 1 || body.lines.length > 100) return null;
   if (!isDay(body.day)) return null;
   // The day comes from the phone's own clock (restaurant time zone). Accept today +/- 1 day.
@@ -251,10 +283,14 @@ function cleanOrder(body) {
     lines.push({ name, cat: str(l.cat, 40), price: Math.round(price * 100) / 100, qty });
     total += qty * Math.round(price * 100) / 100;
   }
-  total = Math.round(total * 100) / 100;
+  const sub = Math.round(total * 100) / 100;
+  // GST is added on top of the menu prices, using the rate saved in the bill settings.
+  const rate = bill && bill.gstOn && bill.rate > 0 ? bill.rate : 0;
+  const gst = rate ? Math.round(sub * rate) / 100 : 0;
+  total = Math.round((sub + gst) * 100) / 100;
   const p = splitPay(total, body.pay, body.cash, body.upi);
   if (!p) return null;
-  return { day: body.day, table: str(body.table, 40), waiter: str(body.waiter, 40), lines, total, ...p };
+  return { day: body.day, table: str(body.table, 40), waiter: str(body.waiter, 40), lines, sub, gst, rate, total, ...p };
 }
 
 export default async (req) => {
@@ -267,7 +303,18 @@ export default async (req) => {
     if (path === '/menu' && method === 'GET') {
       const menu = (await store.get('menu', { type: 'json' })) || SEED;
       const cfg = await readConfig(store);
-      return json({ cats: menu.cats, items: menu.items, pinIsDefault: !cfg.hash });
+      return json({ cats: menu.cats, items: menu.items, pinIsDefault: !cfg.hash, bill: await readBill(store) });
+    }
+
+    if (path === '/bill' && method === 'GET') return json({ bill: await readBill(store) });
+
+    if (path === '/bill' && method === 'PUT') {
+      const denied = await requireAdmin(store, req);
+      if (denied) return denied;
+      const bill = cleanBill(await readBody(req));
+      if (!bill) return fail(400, 'bad_bill', 'The bill settings were not valid. Check the GSTIN (15 characters) and the GST rate.');
+      await store.setJSON('bill', bill);
+      return json({ ok: true });
     }
 
     if (path === '/menu' && method === 'PUT') {
@@ -361,14 +408,14 @@ export default async (req) => {
 
     if (path === '/orders' && method === 'POST') {
       const body = await readBody(req);
-      const order = cleanOrder(body);
+      const order = cleanOrder(body, await readBill(store));
       if (!order) return fail(400, 'bad_order', 'The order was not valid.');
       const ts = Date.now();
       order.ts = ts;
       const id = `${String(ts).padStart(13, '0')}-${randomBytes(4).toString('hex')}`;
       await store.setJSON(`orders/${order.day}/${id}`, order);
       if (body && safeId(body.tableId)) await store.delete(`open/${body.tableId}`);
-      return json({ ok: true, id });
+      return json({ ok: true, id, ts, order: { ...order, id } });
     }
 
     if (path === '/pin/verify' && method === 'POST') {
