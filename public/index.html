@@ -114,6 +114,8 @@ ul { list-style: none; margin: 0; padding: 0; }
 .tablebar { display: flex; align-items: center; gap: 10px; padding-bottom: 10px; min-width: 0; }
 .tablebar .back { flex: none; min-height: 40px; padding: 0 14px; border-radius: 999px; border: 1px solid var(--line); background: var(--surface); color: var(--ink); font-weight: 700; font-size: 14px; }
 .tablebar b { font-family: var(--font-display); font-size: 17px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.rowbtn .meta { display: grid; gap: 2px; text-align: left; }
+.tablebar .mv { flex: none; min-height: 40px; padding: 0 14px; }
 .tablebar span { margin-left: auto; flex: none; color: var(--muted); font-size: 13.5px; font-variant-numeric: tabular-nums; }
 
 .cartbar { position: fixed; left: 0; right: 0; bottom: calc(var(--nav-h) + env(safe-area-inset-bottom, 0px) + 10px); z-index: 8; display: flex; justify-content: center; padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px)); }
@@ -364,7 +366,7 @@ textarea { min-height: 70px; padding: 10px 12px; resize: vertical; }
     got: { cats: false, items: false, orders: false, tables: false },
     fresh: { cats: false, items: false, orders: false },
     cfg: false, nodb: false, slow: false, failed: false, placing: false, busy: false,
-    pinBuf: '', pinErr: '', pinChecking: false, dirty: false, q: ''
+    moving: false, pinBuf: '', pinErr: '', pinChecking: false, dirty: false, q: ''
   };
   var backend = null, loadTimer = null;
 
@@ -416,6 +418,40 @@ textarea { min-height: 70px; padding: 10px 12px; resize: vertical; }
       toast(writeMsg(e));
     });
     return d.p;
+  }
+  /* Moving an order to another table. If that table already has items the two orders are combined.
+     A tick stays on an item unless the item is on both tables (its quantity changes then). */
+  function mergeOpen(a, b) {
+    b = b || {};
+    var ca = a.cart || {}, cb = b.cart || {}, ta = a.ticks || {}, tb = b.ticks || {}, cart = {}, ticks = {};
+    Object.keys(ca).forEach(function (k) { cart[k] = ca[k]; });
+    Object.keys(cb).forEach(function (k) { cart[k] = Math.min(999, (cart[k] || 0) + cb[k]); });
+    Object.keys(cart).forEach(function (k) {
+      var inA = ca[k] > 0, inB = cb[k] > 0;
+      if (inA && inB) return;
+      if (inA && ta[k] === ca[k]) ticks[k] = ca[k];
+      if (inB && tb[k] === cb[k]) ticks[k] = cb[k];
+    });
+    return { cart: cart, ticks: ticks, waiter: b.waiter || a.waiter || '', updated: Date.now() };
+  }
+  async function moveTable(to) {
+    var from = ui.tableId, tb = tableById(to);
+    if (!from || !tb || from === to || !backend || ui.canWrite === false || ui.moving) return;
+    ui.moving = true; render();
+    try {
+      if (dirty[from]) { await flushSave(from); if (dirty[from]) throw { code: 'slow' }; }
+      var src = state.open[from];
+      if (!src || !Object.keys(src.cart || {}).length) throw { code: 'empty' };
+      var merged = mergeOpen(src, state.open[to]);
+      await backend.moveOpen(from, to, merged);
+      state.open[to] = merged; delete state.open[from]; delete ui.ticks[from];
+      ui.moving = false;
+      openTable(to);
+      toast('Moved to ' + tb.name + (Object.keys(merged.ticks).length ? ' · ticks kept' : ''));
+    } catch (e) {
+      ui.moving = false; render();
+      toast(e && e.code === 'empty' ? 'That order is already gone.' : e && e.code === 'slow' ? 'Could not save the order yet. Try again.' : writeMsg(e));
+    }
   }
   function openTable(id) {
     if (ui.tableId && dirty[ui.tableId]) flushSave(ui.tableId);
@@ -790,6 +826,10 @@ textarea { min-height: 70px; padding: 10px 12px; resize: vertical; }
         if (!Object.keys(cart).length) return d.delete();
         return d.set({ cart: cart, ticks: ticks || {}, waiter: waiter || '', updated: Date.now() });
       },
+      moveOpen: async function (from, to, merged) {
+        await DB.collection('open').doc(to).set(merged);
+        await DB.collection('open').doc(from).delete();
+      },
       putTables: async function (list) {
         var keep = {};
         list.forEach(function (t) { keep[t.id] = 1; });
@@ -897,6 +937,10 @@ textarea { min-height: 70px; padding: 10px 12px; resize: vertical; }
         await api('/open/' + encodeURIComponent(tid), { method: 'PUT', body: JSON.stringify({ cart: cart, ticks: ticks || {}, waiter: waiter || '' }) });
         saveDone = Date.now(); lastOpen = '';
       },
+      moveOpen: async function (from, to) {
+        await api('/open/move', { method: 'POST', body: JSON.stringify({ from: from, to: to }) });
+        saveDone = Date.now(); lastOpen = '';
+      },
       putTables: async function (list) {
         await api('/tables', { method: 'PUT', body: JSON.stringify({ tables: list }) });
         lastTables = ''; cb.tables(list, true);
@@ -986,7 +1030,7 @@ textarea { min-height: 70px; padding: 10px 12px; resize: vertical; }
   function tableBar() {
     if (ui.tab !== 'order' || !ui.tableId) return '';
     var t = tableById(ui.tableId), c = tabSummary(ui.tableId);
-    return '<div class="tablebar"><button type="button" class="back" data-act="tables">‹ Tables</button><b>' + esc(t ? t.name : '') + '</b><span>' + (c.count ? c.count + ' item' + (c.count > 1 ? 's' : '') + ' · ' + inr(c.total) : 'No items yet') + '</span></div>';
+    return '<div class="tablebar"><button type="button" class="back" data-act="tables">‹ Tables</button><b>' + esc(t ? t.name : '') + '</b><span>' + (c.count ? c.count + ' item' + (c.count > 1 ? 's' : '') + ' · ' + inr(c.total) : 'No items yet') + '</span>' + (c.count && state.tables.length > 1 ? '<button type="button" class="mini mv" data-act="move-ask">Move</button>' : '') + '</div>';
   }
   function header() {
     var d = new Date().toLocaleDateString('en-IN', { weekday: 'short', day: 'numeric', month: 'short' });
@@ -1409,6 +1453,15 @@ textarea { min-height: 70px; padding: 10px 12px; resize: vertical; }
       '<p class="muted" style="font-size:13px">“Print straight away” needs the printer already connected on that phone. Otherwise the bill is shown instead.</p>' +
       '<p class="err" role="alert">' + esc(s.err || '') + '</p><button class="btn" type="submit"' + (ui.busy ? ' disabled' : '') + '>Save for all phones</button></form>';
   }
+  function sheetMove() {
+    var from = tableById(ui.tableId), others = state.tables.filter(function (t) { return t.id !== ui.tableId; });
+    return sh('Move ' + esc(from ? from.name : 'order') + ' to…') +
+      '<p class="muted" style="margin-bottom:12px">All items go to the table you pick. Items you have ticked stay ticked.</p><ul class="rows">' + others.map(function (t) {
+        var n = tabSummary(t.id).count;
+        return '<li><button type="button" class="rowbtn" data-act="move-to" data-id="' + t.id + '"' + (ui.moving ? ' disabled' : '') + '><span class="meta"><b>' + esc(t.name) + '</b><span class="muted">' + (n ? 'Has ' + n + ' item' + (n > 1 ? 's' : '') + ' · the two orders will be combined' : 'Free') + '</span></span><span aria-hidden="true">›</span></button></li>';
+      }).join('') + '</ul>' + (ui.moving ? '<p class="muted" style="margin-top:12px">Moving…</p>' : '') +
+      '<p class="muted" style="margin-top:12px;font-size:13px">If both tables have the same item, its tick is cleared because the quantity changes.</p>';
+  }
   function sheetItem(s) {
     var it = s.id ? itemById(s.id) : null;
     var cat = it ? it.cat : (s.cat || (state.cats[0] || {}).id);
@@ -1447,7 +1500,7 @@ textarea { min-height: 70px; padding: 10px 12px; resize: vertical; }
   function sheetHtml() {
     var s = ui.sheet;
     if (!s) return '';
-    var body = s.type === 'cart' ? sheetCart() : s.type === 'item' ? sheetItem(s) : s.type === 'cat' ? sheetCat(s) : s.type === 'pin' ? sheetPin(s) : s.type === 'table' ? sheetTable(s) : s.type === 'paysplit' ? sheetPaySplit(s) : s.type === 'bill' ? sheetBill(s) : s.type === 'billbiz' ? sheetBillBiz(s) : s.type === 'billshow' ? sheetBillShow(s) : sheetConfirm(s);
+    var body = s.type === 'cart' ? sheetCart() : s.type === 'item' ? sheetItem(s) : s.type === 'cat' ? sheetCat(s) : s.type === 'pin' ? sheetPin(s) : s.type === 'table' ? sheetTable(s) : s.type === 'paysplit' ? sheetPaySplit(s) : s.type === 'move' ? sheetMove() : s.type === 'bill' ? sheetBill(s) : s.type === 'billbiz' ? sheetBillBiz(s) : s.type === 'billshow' ? sheetBillShow(s) : sheetConfirm(s);
     return '<div class="scrim" data-act="close"></div><div class="sheet"><div class="panel ' + (ui.anim ? 'in' : '') + '" role="dialog" aria-modal="true">' + body + '</div></div>';
   }
 
@@ -1600,6 +1653,8 @@ textarea { min-height: 70px; padding: 10px 12px; resize: vertical; }
     else if (a === 'bill-edit' && ui.admin) openSheet({ type: el.dataset.v === 'biz' ? 'billbiz' : 'billshow' });
     else if (a === 'bill-test' && ui.admin) { ui.pr.err = ''; openSheet({ type: 'bill', o: sampleOrder(), test: true }); }
     else if (a === 'show-bill') { var bo2 = orderById(id); if (bo2) { ui.pr.err = ''; openSheet({ type: 'bill', o: Object.assign({}, bo2) }); } }
+    else if (a === 'move-ask') { if (ui.tableId && cartTotals().count) openSheet({ type: 'move' }); }
+    else if (a === 'move-to') moveTable(id);
     else if (a === 'bt-print') { if (ui.sheet && ui.sheet.type === 'bill') btPrint(ui.sheet.o); }
     else if (a === 'web-print') { if (ui.sheet && ui.sheet.type === 'bill') webPrint(ui.sheet.o); }
     else if (a === 'gsel' && ui.admin) { ui.graphSel = ui.graphSel === el.dataset.id ? null : el.dataset.id; render(); }
