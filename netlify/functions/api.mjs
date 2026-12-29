@@ -8,6 +8,7 @@
 //   PUT  /api/tables                replace the list of tables (admin PIN required)
 //   GET  /api/open                  the saved, not yet paid order of every table
 //   PUT  /api/open/:tableId         save the order of one table, with its ticked items (an empty order clears it)
+//   POST /api/open/move             move one table's open order to another table (combines if that table has items); ticks stay
 //   GET  /api/orders?from=&to=      orders for a date range (YYYY-MM-DD)
 //   PUT  /api/orders/:day/:id       change how an order was paid: Cash, UPI or a Cash + UPI split (admin PIN required)
 //   DELETE /api/orders/:day/:id     delete an order (admin PIN required)
@@ -360,6 +361,29 @@ export default async (req) => {
         return o ? [key.slice(5), o] : null;
       });
       return json({ open: Object.fromEntries(pairs.filter(Boolean)) });
+    }
+
+    if (path === '/open/move' && method === 'POST') {
+      const body = await readBody(req);
+      const from = body && body.from, to = body && body.to;
+      if (!safeId(from) || !safeId(to) || from === to) return fail(400, 'bad_move', 'Pick a different table.');
+      const tables = await readTables(store);
+      if (!tables.some((x) => x.id === from) || !tables.some((x) => x.id === to)) return fail(404, 'no_table', 'That table does not exist any more.');
+      const a = await store.get(`open/${from}`, { type: 'json' });
+      if (!a || !a.cart || !Object.keys(a.cart).length) return fail(409, 'empty', 'That order is already gone.');
+      const b = (await store.get(`open/${to}`, { type: 'json' })) || {};
+      const ca = a.cart, cb = b.cart || {}, ta = a.ticks || {}, tb = b.ticks || {}, cart = {}, ticks = {};
+      for (const k of Object.keys(ca)) cart[k] = ca[k];
+      for (const k of Object.keys(cb)) cart[k] = Math.min(999, (cart[k] || 0) + cb[k]);
+      for (const k of Object.keys(cart)) {
+        const inA = ca[k] > 0, inB = cb[k] > 0;
+        if (inA && inB) continue;
+        if (inA && ta[k] === ca[k]) ticks[k] = ca[k];
+        if (inB && tb[k] === cb[k]) ticks[k] = cb[k];
+      }
+      await store.setJSON(`open/${to}`, { cart, ticks, waiter: str(b.waiter || a.waiter, 40), updated: Date.now() });
+      await store.delete(`open/${from}`);
+      return json({ ok: true });
     }
 
     if (path.startsWith('/open/') && method === 'PUT') {
